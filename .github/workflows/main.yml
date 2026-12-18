@@ -86,19 +86,11 @@ jobs:
     name: Windows Server 2025 Hardened VNC + Audio + Tunnel
     runs-on: windows-latest
     timeout-minutes: 350
-    env:
-      RUN_MINUTES: ${{ inputs.run_minutes }}
-      VNC_PORT: ${{ inputs.vnc_port }}
-      WEB_PORT: ${{ inputs.web_port }}
-      AUDIO_PORT: ${{ inputs.audio_port }}
-      ENABLE_TUNNEL: ${{ inputs.enable_quick_tunnel }}
-      INSTALL_VBCABLE: ${{ inputs.install_vbcable }}
-      DEEP_PURGE: ${{ inputs.deep_purge }}
-      DISABLE_TELEMETRY: ${{ inputs.disable_telemetry }}
-      ALLOW_NO_AUTH_FALLBACK: ${{ inputs.allow_no_auth_fallback }}
 
     steps:
       - name: Hard reset and deep C: purge
+        env:
+          DEEP_PURGE: ${{ inputs.deep_purge }}
         run: |
           $ErrorActionPreference = 'SilentlyContinue'
           New-Item -ItemType Directory -Force -Path $env:DIAG_DIR | Out-Null
@@ -128,6 +120,8 @@ jobs:
           Write-Host "DISK_FREE_GB before=$beforeFree after=$afterFree"
 
       - name: Neutralize telemetry, tracking and ETLLogs
+        env:
+          DISABLE_TELEMETRY: ${{ inputs.disable_telemetry }}
         run: |
           $ErrorActionPreference = 'Continue'
           if ($env:DISABLE_TELEMETRY -eq 'true') {
@@ -155,6 +149,8 @@ jobs:
           }
 
       - name: Bootstrap Python, audio stack and TightVNC
+        env:
+          INSTALL_VBCABLE: ${{ inputs.install_vbcable }}
         run: |
           $ErrorActionPreference = 'Continue'
           $py = @($env:PY_DEFAULT, 'C:\Program Files\Python312\python.exe') |
@@ -201,6 +197,7 @@ jobs:
 
       - name: Configure TightVNC registry (HKLM + HKCU) and encrypt password
         env:
+          VNC_PORT: ${{ inputs.vnc_port }}
           VNC_PASS_SECRET: ${{ secrets.VNC_PASSWORD }}
           VNC_PASS_ALT: ${{ secrets.TIGHTVNC_PASSWORD }}
           VNC_PASS_INPUT: ${{ inputs.vnc_password }}
@@ -254,14 +251,17 @@ print(enc.hex())
             Remove-ItemProperty -Path $hive -Name 'PasswordViewOnly' -ErrorAction SilentlyContinue
             Remove-ItemProperty -Path $hive -Name 'ControlPassword' -ErrorAction SilentlyContinue
           }
+          "VNC_PORT_ACTIVE=$($env:VNC_PORT)" >> $env:GITHUB_ENV
           "VNC_PASS_ACTIVE=$pass8" >> $env:GITHUB_ENV
           Write-Host "VNC password configured (len=$($pass8.Length), blob_bytes=8)."
 
       - name: Start TightVNC and verify RFB handshake
+        env:
+          ALLOW_NO_AUTH_FALLBACK: ${{ inputs.allow_no_auth_fallback }}
         run: |
           $ErrorActionPreference = 'Continue'
           $py = $env:PY_EXE
-          $port = [int]$env:VNC_PORT
+          $port = [int]$env:VNC_PORT_ACTIVE
           $server = Join-Path $env:TIGHTVNC_ROOT 'tvnserver.exe'
 
           function Start-Rfb {
@@ -328,6 +328,10 @@ sys.exit(0 if res == 0 else 1)
           }
 
       - name: Wake desktop, start guard and tunnels
+        env:
+          WEB_PORT: ${{ inputs.web_port }}
+          AUDIO_PORT: ${{ inputs.audio_port }}
+          ENABLE_TUNNEL: ${{ inputs.enable_quick_tunnel }}
         run: |
           $ErrorActionPreference = 'Stop'
           powercfg /change standby-timeout-ac 0
@@ -343,12 +347,12 @@ sys.exit(0 if res == 0 else 1)
           $guard = @"
 `$ErrorActionPreference = 'SilentlyContinue'
 while (`$true) {
-  if (-not (Get-NetTCPConnection -LocalPort $($env:VNC_PORT) -State Listen)) {
+  if (-not (Get-NetTCPConnection -LocalPort $($env:VNC_PORT_ACTIVE) -State Listen)) {
     Start-Process -FilePath '$($env:TIGHTVNC_ROOT)\tvnserver.exe' -ArgumentList '-run' -WindowStyle Hidden
     Start-Sleep -Seconds 3
   }
   if (-not (Get-NetTCPConnection -LocalPort $($env:WEB_PORT) -State Listen)) {
-    Start-Process -FilePath '$($env:PY_EXE)' -ArgumentList @('-m','websockify','0.0.0.0:$($env:WEB_PORT)','127.0.0.1:$($env:VNC_PORT)','--web=C:\novnc') -WindowStyle Hidden -RedirectStandardOutput '$($env:WS_LOG)' -RedirectStandardError '$($env:WS_ERR)'
+    Start-Process -FilePath '$($env:PY_EXE)' -ArgumentList @('-m','websockify','0.0.0.0:$($env:WEB_PORT)','127.0.0.1:$($env:VNC_PORT_ACTIVE)','--web=C:\novnc') -WindowStyle Hidden -RedirectStandardOutput '$($env:WS_LOG)' -RedirectStandardError '$($env:WS_ERR)'
     Start-Sleep -Seconds 3
   }
   Start-Sleep -Seconds 10
@@ -370,6 +374,9 @@ while (`$true) {
           }
 
       - name: Publish endpoints and hold session
+        env:
+          RUN_MINUTES: ${{ inputs.run_minutes }}
+          ENABLE_TUNNEL: ${{ inputs.enable_quick_tunnel }}
         run: |
           $ErrorActionPreference = 'Continue'
           if ($env:ENABLE_TUNNEL -eq 'true') {
